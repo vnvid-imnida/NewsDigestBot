@@ -97,8 +97,22 @@ async def cmd_digest(message: types.Message):
     # Create keyboard with save buttons
     keyboard = digest_kb.get_digest_keyboard(article_ids, saved_ids)
 
-    # Store articles in cache for later saving
-    # (articles are cached by external_id in news_api cache)
+    # Persist digest articles so save buttons can store full metadata
+    try:
+        async with get_session() as session:
+            article_repo = ArticleRepository(session)
+            for article in result.articles:
+                await article_repo.create_or_update(
+                    external_id=article.external_id,
+                    title=article.title,
+                    url=article.url,
+                    description=article.description,
+                    source_name=article.source_name,
+                    image_url=article.image_url,
+                    published_at=article.published_at,
+                )
+    except Exception as e:
+        logger.error(f"Error storing digest articles: {e}")
 
     await message.answer(
         text=digest_text,
@@ -146,15 +160,29 @@ async def save_article_callback(callback: types.CallbackQuery):
             article = await article_repo.get_by_external_id(external_id)
 
             if article is None:
-                # Article not in DB - get from cache
-                from utils.cache import articles_cache
-                # Try to find in any cached search results
-                # For now, create a minimal stub
-                article, _ = await article_repo.create_or_update(
-                    external_id=external_id,
-                    title="Saved article",
-                    url=f"article:{external_id}",
-                )
+                # Article not in DB - restore from digest/search cache
+                from utils.cache import find_cached_article
+
+                cached = find_cached_article(external_id)
+                if cached is not None:
+                    article, _ = await article_repo.create_or_update(
+                        external_id=cached.external_id,
+                        title=cached.title or "Saved article",
+                        url=cached.url or f"article:{external_id}",
+                        description=cached.description,
+                        source_name=cached.source_name,
+                        image_url=cached.image_url,
+                        published_at=cached.published_at,
+                    )
+                else:
+                    from datetime import datetime, timezone
+
+                    article, _ = await article_repo.create_or_update(
+                        external_id=external_id,
+                        title="Saved article",
+                        url=f"article:{external_id}",
+                        published_at=datetime.now(timezone.utc),
+                    )
 
             # Save to library
             await library_repo.save_article(db_user.id, article.id)

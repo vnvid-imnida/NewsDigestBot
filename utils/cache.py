@@ -72,7 +72,29 @@ class TTLCache(Generic[T]):
         """Return number of entries (including possibly expired)."""
         return len(self._cache)
 
+    def values(self) -> list[T]:
+        """Return non-expired cached values."""
+        self.cleanup_expired()
+        return [entry.value for entry in self._cache.values()]
+
 
 # Global cache instances
 articles_cache: TTLCache[Any] = TTLCache(ttl_seconds=1800)  # 30 minutes
 digest_cache: TTLCache[Any] = TTLCache(ttl_seconds=300)  # 5 minutes
+
+
+def find_cached_article(external_id: str) -> Optional[Any]:
+    """Find a cached article DTO by external_id."""
+    for result in digest_cache.values():
+        articles = getattr(result, "articles", None) or []
+        for article in articles:
+            if getattr(article, "external_id", None) == external_id:
+                return article
+
+    for cached in articles_cache.values():
+        articles = cached if isinstance(cached, list) else [cached]
+        for article in articles:
+            if getattr(article, "external_id", None) == external_id:
+                return article
+
+    return None
