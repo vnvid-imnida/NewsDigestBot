@@ -1,14 +1,8 @@
-![NewsDigestBot chat: /start welcome and /help](docs/preview.gif)
-
 # NewsDigestBot
 
 A Telegram bot that collects news for topics chosen by the user and can send a digest at a set time. Articles can be saved to a personal library.
 
 This is a course project by Diana Safina and Maya Elich. The bot messages are in Russian and English.
-
-## Preview
-
-The animation is a real Telegram chat with the running bot: the `/start` welcome message and `/help`.
 
 ## Roles
 
