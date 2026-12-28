@@ -4,6 +4,15 @@ A Telegram bot that collects news for topics chosen by the user and can send a d
 
 This is a course project by Diana Safina and Maya Elich. The bot messages are in Russian and English.
 
+## Roles
+
+Roles below follow the commit history and the files in this repository.
+
+| Person | What the history shows |
+|--------|------------------------|
+| Diana Safina | Repository start, project layout, `/start` and topic settings, and the SQLAlchemy models for users, topics, schedules, articles and saved articles |
+| Maya Elich | Database schema notes, repositories, digest, library, schedule and statistics, the GNews client, the scheduler, Alembic migrations, Docker, and the tests. Her later commits also updated files from the first version of the bot |
+
 ## What it does
 
 - choose news topics in settings
