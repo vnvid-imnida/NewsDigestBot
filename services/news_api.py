@@ -104,6 +104,12 @@ class NewsApiService:
                     elif response.status == 403:
                         logger.warning("GNews API rate limit reached")
                         raise RateLimitError("Daily quota exceeded")
+                    elif response.status == 429:
+                        logger.warning("GNews API too many requests")
+                        if attempt < retries - 1:
+                            await asyncio.sleep(2**attempt)
+                            continue
+                        raise RateLimitError("Too many requests")
                     elif response.status == 400:
                         logger.error(f"GNews API bad request: {await response.text()}")
                         return None
@@ -127,12 +133,18 @@ class NewsApiService:
         query: str,
         lang: Optional[str] = None,
         max_results: Optional[int] = None,
+        page: int = 1,
+        use_cache: bool = True,
     ) -> List[ArticleDTO]:
         """Search articles by query/topic."""
         cache_key = f"search:{query}:{lang or self.default_lang}"
+        if page != 1:
+            cache_key += f":page:{page}"
+        if max_results:
+            cache_key += f":max:{max_results}"
 
         # Check cache first
-        cached = articles_cache.get(cache_key)
+        cached = articles_cache.get(cache_key) if use_cache else None
         if cached is not None:
             logger.debug(f"Cache hit for search: {query}")
             return cached
@@ -141,6 +153,7 @@ class NewsApiService:
             "q": query,
             "lang": lang or self.default_lang,
             "max": max_results or self.max_results,
+            "page": page,
         }
 
         try:
@@ -160,20 +173,25 @@ class NewsApiService:
 
         except RateLimitError:
             # Return cached if available, even if expired
-            return cached if cached else []
+            stale = cached if cached is not None else articles_cache.get(cache_key)
+            return stale if stale else []
 
     async def search_multiple(
         self,
         queries: List[str],
         lang: Optional[str] = None,
         max_per_query: int = 5,
+        page: int = 1,
+        use_cache: bool = True,
     ) -> List[ArticleDTO]:
         """Search multiple topics and deduplicate results."""
         all_articles: List[ArticleDTO] = []
         seen_ids: set[str] = set()
 
         for query in queries:
-            articles = await self.search(query, lang, max_per_query)
+            articles = await self.search(
+                query, lang, max_per_query, page=page, use_cache=use_cache
+            )
             for article in articles:
                 if article.external_id not in seen_ids:
                     seen_ids.add(article.external_id)

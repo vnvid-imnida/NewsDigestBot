@@ -9,7 +9,7 @@ from database.connection import get_session
 from database.repositories.topic import TopicRepository
 from database.repositories.user import UserRepository
 from services.news_api import ArticleDTO, NewsApiService, news_api_service, RateLimitError
-from utils.cache import digest_cache
+from utils.cache import digest_cache, shown_articles_cache
 
 logger = logging.getLogger(__name__)
 
@@ -47,13 +47,12 @@ class DigestService:
         Returns:
             DigestResult with articles and metadata
         """
-        # Check cache first
+        # Keep the last digest only as a rate-limit fallback.
+        # Returning it on every repeat would freeze the same articles.
         cache_key = f"digest:{telegram_id}"
+        shown_key = f"shown:{telegram_id}"
         cached = digest_cache.get(cache_key)
-        if cached is not None:
-            logger.debug(f"Cache hit for digest: {telegram_id}")
-            cached.from_cache = True
-            return cached
+        previously_shown = set(shown_articles_cache.get(shown_key) or [])
 
         # Get user's topics from database
         topics = []
@@ -80,13 +79,12 @@ class DigestService:
 
         # Fetch news for all topics
         try:
-            articles = await self.news_api.search_multiple(
-                queries=topics,
-                max_per_query=max_per_topic,
+            articles = await self._collect_digest_articles(
+                topics=topics,
+                previously_shown=previously_shown,
+                max_articles=max_articles,
+                max_per_topic=max_per_topic,
             )
-
-            # Limit total articles
-            articles = articles[:max_articles]
 
             result = DigestResult(
                 articles=articles,
@@ -95,6 +93,10 @@ class DigestService:
 
             # Cache the result
             digest_cache.set(cache_key, result)
+            shown_articles_cache.set(
+                shown_key,
+                [article.external_id for article in articles],
+            )
 
             logger.info(
                 f"Generated digest with {len(articles)} articles "
@@ -121,6 +123,75 @@ class DigestService:
                 topics=topics,
                 error="api_error"
             )
+
+    async def _collect_digest_articles(
+        self,
+        topics: List[str],
+        previously_shown: set[str],
+        max_articles: int,
+        max_per_topic: int,
+    ) -> List[ArticleDTO]:
+        """Pick digest articles, preferring ones not shown in the last digest."""
+        pool_size = max_per_topic
+        if previously_shown:
+            pool_size = max(max_per_topic, self.news_api.max_results)
+
+        articles = await self.news_api.search_multiple(
+            queries=topics,
+            max_per_query=pool_size,
+            use_cache=not previously_shown,
+        )
+        if previously_shown and not articles:
+            articles = await self.news_api.search_multiple(
+                queries=topics,
+                max_per_query=pool_size,
+                use_cache=True,
+            )
+        selected = self._select_articles(articles, previously_shown, max_articles)
+
+        if previously_shown and len(selected) < max_articles:
+            next_page = await self.news_api.search_multiple(
+                queries=topics,
+                max_per_query=pool_size,
+                page=2,
+                use_cache=False,
+            )
+            merged = self._merge_articles(articles, next_page)
+            selected = self._select_articles(merged, previously_shown, max_articles)
+            articles = merged
+
+        if selected:
+            return selected
+        return articles[:max_articles]
+
+    @staticmethod
+    def _merge_articles(
+        primary: List[ArticleDTO],
+        extra: List[ArticleDTO],
+    ) -> List[ArticleDTO]:
+        """Merge article lists and keep the first occurrence of each ID."""
+        merged: List[ArticleDTO] = []
+        seen_ids: set[str] = set()
+        for article in [*primary, *extra]:
+            if article.external_id in seen_ids:
+                continue
+            seen_ids.add(article.external_id)
+            merged.append(article)
+        merged.sort(key=lambda a: a.published_at, reverse=True)
+        return merged
+
+    @staticmethod
+    def _select_articles(
+        articles: List[ArticleDTO],
+        previously_shown: set[str],
+        max_articles: int,
+    ) -> List[ArticleDTO]:
+        """Return unseen articles first; keep ranking by publication date."""
+        unseen = [
+            article for article in articles
+            if article.external_id not in previously_shown
+        ]
+        return unseen[:max_articles]
 
     def format_time_ago(self, dt: datetime) -> str:
         """Format datetime as 'time ago' string."""

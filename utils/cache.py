@@ -81,6 +81,7 @@ class TTLCache(Generic[T]):
 # Global cache instances
 articles_cache: TTLCache[Any] = TTLCache(ttl_seconds=1800)  # 30 minutes
 digest_cache: TTLCache[Any] = TTLCache(ttl_seconds=300)  # 5 minutes
+shown_articles_cache: TTLCache[Any] = TTLCache(ttl_seconds=1800)  # 30 minutes
 
 
 def find_cached_article(external_id: str) -> Optional[Any]:
