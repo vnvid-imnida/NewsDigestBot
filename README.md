@@ -1,3 +1,5 @@
+![NewsDigestBot Telegram chat: start, topics, digest, library, and schedule](docs/preview.gif)
+
 # NewsDigestBot
 
 A Telegram bot that collects news for topics chosen by the user and can send a digest at a set time. Articles can be saved to a personal library.
