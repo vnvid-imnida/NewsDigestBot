@@ -154,6 +154,7 @@ class TestNewsApiService:
             call_args = mock_request.call_args
             assert call_args[0][0] == "search"  # endpoint
             assert call_args[0][1]["q"] == "Python"  # query
+            assert call_args[0][1]["nullable"] == "description,content,image"
 
             # Проверяем результаты
             assert len(articles) == 2

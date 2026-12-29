@@ -1,6 +1,9 @@
 """Unit tests for repeated digest article selection."""
 
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
+import pytest
 
 from services.digest import DigestService
 from services.news_api import ArticleDTO
@@ -38,3 +41,50 @@ def test_merge_articles_deduplicates_and_sorts():
     merged = DigestService._merge_articles(first, second)
 
     assert [article.external_id for article in merged] == ["b", "c", "a"]
+
+
+def test_expand_topic_queries_adds_russian_aliases():
+    news_api = AsyncMock()
+    news_api.default_lang = "ru"
+    service = DigestService(news_api)
+
+    assert service._expand_topic_queries(["plants", "technology"]) == [
+        "plants",
+        "растения",
+        "technology",
+        "технологии",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_repeat_digest_uses_alias_and_next_page_for_unseen_articles():
+    first_page = [_article(f"old{i}", 10) for i in range(4)]
+    next_page = [_article(f"new{i}", 9) for i in range(4)]
+
+    async def fake_search(queries, lang=None, max_per_query=5, page=1, use_cache=True):
+        if page == 2:
+            return next_page
+        if "растения" in queries or "технологии" in queries:
+            return first_page
+        return first_page[:2]
+
+    news_api = AsyncMock()
+    news_api.default_lang = "ru"
+    news_api.max_results = 10
+    news_api.search_multiple = AsyncMock(side_effect=fake_search)
+    service = DigestService(news_api)
+
+    selected = await service._collect_digest_articles(
+        topics=["plants", "technology"],
+        previously_shown={article.external_id for article in first_page},
+        max_articles=4,
+        max_per_topic=5,
+    )
+
+    assert [article.external_id for article in selected] == [
+        "new0",
+        "new1",
+        "new2",
+        "new3",
+    ]
+    assert news_api.search_multiple.await_count >= 2

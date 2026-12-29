@@ -13,6 +13,26 @@ from utils.cache import digest_cache, shown_articles_cache
 
 logger = logging.getLogger(__name__)
 
+# English topic names searched with lang=ru often match only stale articles.
+# Russian aliases keep the digest on the same topics and in the bot language.
+TOPIC_ALIASES_RU = {
+    "plant": "растения",
+    "plants": "растения",
+    "technology": "технологии",
+    "tech": "технологии",
+    "science": "наука",
+    "health": "здоровье",
+    "sport": "спорт",
+    "sports": "спорт",
+    "business": "бизнес",
+    "politics": "политика",
+    "entertainment": "развлечения",
+    "world": "мир",
+    "ai": "искусственный интеллект",
+    "space": "космос",
+    "climate": "климат",
+}
+
 
 @dataclass
 class DigestResult:
@@ -93,10 +113,10 @@ class DigestService:
 
             # Cache the result
             digest_cache.set(cache_key, result)
-            shown_articles_cache.set(
-                shown_key,
-                [article.external_id for article in articles],
+            shown_ids = list(
+                previously_shown | {article.external_id for article in articles}
             )
+            shown_articles_cache.set(shown_key, shown_ids[-80:])
 
             logger.info(
                 f"Generated digest with {len(articles)} articles "
@@ -136,33 +156,104 @@ class DigestService:
         if previously_shown:
             pool_size = max(max_per_topic, self.news_api.max_results)
 
+        queries = self._expand_topic_queries(topics)
         articles = await self.news_api.search_multiple(
-            queries=topics,
+            queries=queries,
             max_per_query=pool_size,
+            page=1,
             use_cache=not previously_shown,
         )
         if previously_shown and not articles:
             articles = await self.news_api.search_multiple(
-                queries=topics,
+                queries=queries,
                 max_per_query=pool_size,
+                page=1,
                 use_cache=True,
             )
         selected = self._select_articles(articles, previously_shown, max_articles)
 
+        if len(selected) < max_articles:
+            articles = await self._add_language_fallback(
+                articles=articles,
+                topics=topics,
+                max_per_query=pool_size,
+                page=1,
+                use_cache=not previously_shown,
+            )
+            selected = self._select_articles(articles, previously_shown, max_articles)
+
         if previously_shown and len(selected) < max_articles:
             next_page = await self.news_api.search_multiple(
-                queries=topics,
+                queries=queries,
                 max_per_query=pool_size,
                 page=2,
                 use_cache=False,
             )
-            merged = self._merge_articles(articles, next_page)
-            selected = self._select_articles(merged, previously_shown, max_articles)
-            articles = merged
+            articles = self._merge_articles(articles, next_page)
+            selected = self._select_articles(articles, previously_shown, max_articles)
+            if len(selected) < max_articles:
+                articles = await self._add_language_fallback(
+                    articles=articles,
+                    topics=topics,
+                    max_per_query=pool_size,
+                    page=2,
+                    use_cache=False,
+                )
+                selected = self._select_articles(articles, previously_shown, max_articles)
+
+        logger.info(
+            "Digest pool=%s unseen=%s shown_before=%s queries=%s",
+            len(articles),
+            len(selected),
+            len(previously_shown),
+            queries,
+        )
 
         if selected:
             return selected
         return articles[:max_articles]
+
+    def _expand_topic_queries(self, topics: List[str]) -> List[str]:
+        """Add same-topic aliases when the default news language needs them."""
+        expanded: List[str] = []
+        seen: set[str] = set()
+        default_lang = getattr(self.news_api, "default_lang", "ru")
+
+        for topic in topics:
+            candidates = [topic]
+            if default_lang == "ru":
+                alias = TOPIC_ALIASES_RU.get(topic.strip().lower())
+                if alias:
+                    candidates.append(alias)
+            for query in candidates:
+                key = query.strip().lower()
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                expanded.append(query)
+        return expanded
+
+    async def _add_language_fallback(
+        self,
+        articles: List[ArticleDTO],
+        topics: List[str],
+        max_per_query: int,
+        page: int,
+        use_cache: bool,
+    ) -> List[ArticleDTO]:
+        """Search the original topics in English when default-language results are short."""
+        default_lang = getattr(self.news_api, "default_lang", "ru")
+        if default_lang == "en":
+            return articles
+
+        fallback = await self.news_api.search_multiple(
+            queries=topics,
+            lang="en",
+            max_per_query=max_per_query,
+            page=page,
+            use_cache=use_cache,
+        )
+        return self._merge_articles(articles, fallback)
 
     @staticmethod
     def _merge_articles(

@@ -98,6 +98,8 @@ class NewsApiService:
         for attempt in range(retries):
             try:
                 session = await self._get_session()
+                # Space requests to stay under GNews burst limits.
+                await asyncio.sleep(0.35)
                 async with session.get(url, params=params) as response:
                     if response.status == 200:
                         return await response.json()
@@ -154,6 +156,8 @@ class NewsApiService:
             "lang": lang or self.default_lang,
             "max": max_results or self.max_results,
             "page": page,
+            # Include articles that miss optional fields; otherwise pages shrink.
+            "nullable": "description,content,image",
         }
 
         try:
@@ -168,7 +172,18 @@ class NewsApiService:
 
             # Cache results
             articles_cache.set(cache_key, articles)
-            logger.info(f"Found {len(articles)} articles for query: {query}")
+            removed = (data.get("articlesRemovedFromResponse") or {}).get(
+                "historicalArticles", {}
+            )
+            logger.info(
+                "Found %s articles for query: %s (lang=%s page=%s total=%s removed=%s)",
+                len(articles),
+                query,
+                lang or self.default_lang,
+                page,
+                data.get("totalArticles"),
+                removed.get("message", "none"),
+            )
             return articles
 
         except RateLimitError:
